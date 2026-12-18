@@ -1,38 +1,92 @@
-# hr50_follow (version 0.2.7, beta)
+# hr50_follow (version 0.3.8, beta)
 
-The version number is printed when the program starts.
+Makes a HobbyPCB Hardrock-50 follow the radio that Flrig (or Hamlib's `rigctld`)
+controls: an Elecraft KX2 here, or any radio they support. When you change bands,
+it switches the amp to the new band and can tune its ATU. A window (`hr50_gui.py`)
+shows the frequency and the amp's status, with buttons for the amp's mode,
+ATU and tuning.
 
-Makes a HobbyPCB Hardrock-50 follow the band of the rig Flrig is controlling
-(an Elecraft KX2 here). When you change bands, it switches the amp to the new
-band and can run an ATU tune cycle.
+The program talks only to the radio-control program on this computer (Flrig at
+127.0.0.1:12345, or `rigctld` at port 4532) and to the amp's USB serial port. It
+doesn't reach the internet, run other programs, or write files other than the
+window's settings. Its only add-on library is pyserial. The version number is
+printed when it starts.
 
-It only talks to two things: Flrig on this computer (127.0.0.1, port 12345) and
-the amp's USB serial port. It doesn't reach the internet, run other programs, or
-write files. Its only add-on library is pyserial.
+This is beta software. Watch the radio and amp while you use it.
+
+## Tested with
+
+- Elecraft KX2 (firmware MCU 3.02, DSP 1.52) and a HobbyPCB Hardrock-50 with ATU,
+  amp USB at 19200 baud
+- macOS with Homebrew Python 3 and python-tk
+- Flrig 2.0.12.5, and Hamlib `rigctld` 4.7.2
+- Mostly data modes (Winlink with VARA, which keys the radio through Hamlib and Flrig)
+
+Known issue, not caused by this program: Flrig 2.0.12.5's KX2 driver can freeze
+for about 5 seconds when a transmit request arrives at the same moment as its own
+background poll, leaving the radio in transmit for that time. It has been seen
+with this program not running.
+
+## What it does
+
+- **Follows the radio.** When the frequency has been still for the settle time,
+  it sends the frequency to the amp (`FA…;`) so the ATU can recall its saved
+  setting for that part of the band, and switches band (`HRBN…;`) when the band
+  changes.
+- **Tunes on a band change** (optional, on by default). It saves the radio's mode
+  and power, switches to AM at 1 W, arms the ATU (`HRTU1;`), keys for the tune time
+  (default 3 s), then restores your mode and power and reports the result. It
+  doesn't tune automatically:
+  - on bands listed under "Never auto-tune on" (default 30m),
+  - while the radio is in a data mode (DATA, PKT, DIG), so it can't key up in the
+    middle of a Winlink or other data session. "Auto-tune in data modes" in
+    Settings (`--tune-in-data`) allows it,
+  - when you first start the program (add `--tune-now` if you want that),
+  - when you move within a band. The ATU recalls its saved settings by itself;
+    press **Tune now** for a spot it hasn't been tuned on.
+- **Reports tune results honestly.** After a tune it shows the SWR and output
+  power. If the SWR is above 2.0:1 it says "NOT matched" (the window shows "No
+  match"), even if the amp says "Tuned OK". If the amp never went into transmit
+  during the tune (it keeps answering questions, which a transmitting HR-50
+  doesn't), it says "NOT tuned" in red, instead of repeating the amp's last, older
+  result.
+- **Shows the amp's status:** keying mode, ATU, temperature and supply voltage,
+  read at Start, after each tune and after you change the mode or ATU. Optionally
+  also every so often (Settings → Amplifier → "Read status every", e.g. 60 s;
+  `--status-every 60`): before each of those reads it asks the radio-control
+  program whether the radio is transmitting, and skips the read if it is. Off by
+  default; if the radio keys up in the split second after that check, one question
+  can still reach the amp while it transmits, so keep the interval long.
+- **Limits the radio's power** to 1 W (`--max-power`). It never sets more, checks
+  the power every 2 seconds, and turns the radio down if it finds more.
+- **Runs Flrig buttons** at Start and Stop, if you set them (for example, your
+  "HR-50 on" and "barefoot" buttons).
+- **Sets the amp at Start and Stop.** In the window, by default: COR with the ATU
+  active at Start, and OFF with the ATU bypassed at Stop (see below).
+- **Respects the 60m low-power segment.** In 5351.5–5366.5 kHz (US limit 9.15 W
+  ERP) it only tunes with the amp in OFF (bypass) or QRP, and warns you when you
+  land there with the amp active.
 
 ## Before you start
 
-- Flrig is running and connected to the KX2, with its XML-RPC server on
-  (default port 12345).
-- The Hardrock-50 is ON. Its USB port only works while the amp is powered.
-- Two USB cables: one to the KX2 (for Flrig) and one to the Hardrock-50.
+- Flrig running and connected to the radio, with its XML-RPC server on (default
+  port 12345). In Flrig's Poll settings, leave **power** polling on, or the 1 W
+  limit can't see changes made at the radio.
+- The Hardrock-50 turned on. Its USB port only works while the amp is powered.
+- Two USB cables: one to the radio (for Flrig) and one to the Hardrock-50.
 
 ## Setup on a Mac with Homebrew
 
-1. `brew --version`: check that Homebrew works.
-2. `brew install python python-tk`: install Python (python-tk is for the GUI later).
-3. `which python3`: this should show `/opt/homebrew/bin/python3` or `/usr/local/bin/python3`.
-4. `mkdir ~/hr50`: make a folder for the program.
-5. Put `hr50_follow.py` and this README in `~/hr50`.
-6. `python3 -m venv ~/hr50/venv`: create a private Python environment.
-7. `~/hr50/venv/bin/pip install pyserial`: install the serial library into it.
+1. `brew install python python-tk`
+2. `mkdir ~/hr50` and put `hr50_follow.py`, `hr50_gui.py` and this README in it.
+3. `python3 -m venv ~/hr50/venv`
+4. `~/hr50/venv/bin/pip install pyserial`
 
 ## Setup on Ubuntu
 
 1. `sudo apt install python3-venv python3-tk`
-2. `sudo usermod -aG dialout $USER`, then log out and back in (this gives
-   permission to use serial ports).
-3. Steps 4 to 7 from the Mac list.
+2. `sudo usermod -aG dialout $USER`, then log out and back in.
+3. Steps 2–4 from the Mac list.
 
 ## Find the amp's port
 
@@ -40,258 +94,226 @@ write files. Its only add-on library is pyserial.
 ~/hr50/venv/bin/python ~/hr50/hr50_follow.py --list-ports
 ```
 
-This lists every serial port with a description. The KX2's cable is a serial port
-too, so make sure you pick the amp's. If you aren't sure which one it is, unplug
-the amp's USB cable, list the ports again, and see which one disappeared.
+The radio's cable is a serial port too, so make sure you pick the amp's: unplug the
+amp's USB cable, list the ports again, and see which one disappeared. On a Mac, use
+the `/dev/cu.…` name. On Ubuntu, use the `/dev/serial/by-id/…` name.
 
-- On a Mac, use the `/dev/cu.…` name (not `/dev/tty.…`).
-- On Ubuntu, use the `/dev/serial/by-id/…` name. It doesn't change when you
-  plug things in in a different order.
-
-`--port` is always required. The program never guesses, so it can't end up
-sending commands to the radio by mistake.
-
-## First test: band switching only
-
-```bash
-~/hr50/venv/bin/python ~/hr50/hr50_follow.py --port /dev/cu.usbserial-XXXX -v --tune never
-```
-
-This never keys the radio or changes its mode or power. `-v` shows every command
-sent to the amp (`HR50 <-`) and every reply (`HR50 ->`). Change bands on the KX2
-and watch the amp follow. Press **Ctrl+C** to stop.
-
-If it says the amp didn't answer `HRBN;`, try `--baud 19200` or `--baud 38400`.
-
-## Second test: tuning, with you doing the keying
-
-```bash
-~/hr50/venv/bin/python ~/hr50/hr50_follow.py --port /dev/cu.usbserial-XXXX -v --tune-method manual
-```
-
-When you change bands, it arms the amp's ATU and beeps. You then key a
-low-power carrier (TUNE on the KX2), and the ATU tunes.
-
-## Normal use
-
-```bash
-~/hr50/venv/bin/python ~/hr50/hr50_follow.py --port /dev/cu.usbserial-XXXX
-```
-
-On each band change, it saves the KX2's mode and power, switches to AM at 1 W,
-arms the ATU, and keys the KX2 through Flrig. The HR-50 doesn't answer questions
-while it's being keyed, so the program stays keyed for `--tune-seconds`
-(default 3).
-
-After each tune it prints the result, plus the output power and SWR from the
-amp's last report before unkeying, for example:
-`Tune finished: Tuned OK; output 29 W peak, 29 W average, SWR 1.0:1, amp temperature 86, supply 13.7 V`.
-To get these reports, it briefly turns on the amp's automatic transmit reports
-(`HRRP1;`) during the tune and turns them back off afterward if they were off.
-
-The amp can say "Tuned OK" even when the SWR is still high (it has reported 9.9:1
-that way). So if the SWR after a tune is above 2.0:1, the program prints a clear
-warning that the antenna is not matched. Then it restores your mode and power.
-
-It never changes bands or tunes while you're transmitting.
-
-**Retune within a band:** the ATU keeps tuning settings for different parts of each
-band, and the program sends every frequency change to the amp so the ATU can recall
-them. Where the ATU has never been tuned, though, the match can be poor (one end of
-80m versus the other, for example). So the program also tunes when you move more
-than 50 kHz (`--retune-khz`) from every spot it has tuned on that band since it
-started. Going back near a spot it already tuned doesn't tune again. At startup it
-assumes the amp is already tuned where the KX2 is.
-
-**Garbled replies:** the amp can pick up noise on its serial line while it's
-transmitting. After each tune the program sends a lone `;` to clear it before
-asking for the result, and if a reply still contains unreadable characters it
-clears and asks once more instead of showing them.
-
-**60m low-power segment:** in 5351.5–5366.5 kHz (US limit 9.15 W ERP), the program
-only tunes if the amp is in OFF (bypass) or QRP mode, which it reads with `HRRX;`.
-If the amp is in PTT or COR, or doesn't answer, it won't tune there, and it warns
-you when you land in that segment with the amp active. The four 60m channels
-(100 W ERP) are tuned normally.
-
-**SWR retune:** while the program runs, it keeps the amp's transmit reports on.
-After each of your transmissions it reads the SWR. If the SWR was above 2.0:1, it
-waits until you've been off the air for 3 seconds, then retunes. If the retune
-doesn't bring the SWR below 2.0:1, it won't try again until you change frequency,
-so it can't keep keying up over and over. It never retunes on `--no-tune` bands,
-and it ignores reports from transmissions under 5 W peak. When you stop the
-program, it puts the amp's report setting back the way it found it.
-
-**Power limit:** with the HR-50, the KX2 must never be set above 1 W. The program
-never sets more than `--max-power` (default 1 W). It also checks the KX2's power
-setting through Flrig at startup and every 2 seconds, and turns it down to 1 W if
-it's higher. It won't start if `--tune-power` is set above `--max-power`. The first frequency it
-sees at startup only sets the band; add `--tune-now` if you want a tune then too.
-
-## Shortcut
-
-Add this line to `~/.zshrc` (Mac) or `~/.bashrc` (Ubuntu), using your port:
-
-```bash
-alias hr50='~/hr50/venv/bin/python ~/hr50/hr50_follow.py --port /dev/cu.usbserial-XXXX'
-```
-
-Open a new Terminal window. Then `hr50`, `hr50 -v`, and so on will work.
-
-## The window (GUI)
-
-`hr50_gui.py` is a window for the same program. It uses `hr50_follow.py`, which
-must be in the same folder, so it behaves exactly like the `hr50` command.
-Always update the two files together.
-
-**One-time setup:** the GUI needs Tkinter. On a Mac you installed it with
-`brew install python-tk` (Ubuntu: `sudo apt install python3-tk`). Check that your
-venv can use it:
-
-```bash
-~/hr50/venv/bin/python -c "import tkinter; print('Tkinter OK')"
-```
-
-**Start it:**
+## The window
 
 ```bash
 ~/hr50/venv/bin/python ~/hr50/hr50_gui.py
 ```
 
-For a shortcut, add this line to `~/.zshrc`:
+The first time, Settings (⚙) opens. Pick the amp's port, check the other values,
+and press **Save**. Then press **Start**. Settings are kept in
+`hr50_gui_settings.json` next to the program.
+
+- **Top row:** Start/Stop, ⚙ Settings, the Log checkbox, and green dots when Flrig
+  (or `rigctld`) and the HR-50 are connected.
+- **Frequency**, in Arial 24 bold.
+- **Amplifier:** Mode (OFF, PTT, COR, QRP) and ATU (Bypass, Active) buttons,
+  temperature and supply voltage. The active setting is green.
+- **Tuning:** Tune now, the Auto-tune checkbox (off means no automatic tunes at
+  all), the radio's power and limit, and the last tune's result, SWR, power, band
+  and time.
+- **Log** (optional), newest line at the top. "Show every command and reply" adds
+  the amp's traffic.
+
+Buttons that can't be used right now are grayed out: everything but Start and
+Settings while stopped, and Tune now, Mode and ATU while tuning. The window is 425
+pixels wide (Settings → "Window width"), opens where you last left it, and
+remembers whether the log is shown.
+
+For a shortcut, add to `~/.zshrc`:
 
 ```bash
 alias hr50gui='~/hr50/venv/bin/python ~/hr50/hr50_gui.py'
 ```
 
-The first time, the Settings window (⚙) opens. Pick the HR-50's port and check the
-other values, then press **Save**. Settings are kept in `hr50_gui_settings.json`
-next to the program, separate from your `hr50` alias. Then press **Start**.
+**Settings** are grouped: Radio (name, Flrig or rigctld and where it is, poll and
+settle times, Flrig buttons), Amplifier (port, baud rate, status reads, the
+amp's mode and ATU at Start and Stop), Power (limit,
+tune power), Tuning (auto-tune, data modes, bands never auto-tuned, tune mode and
+time) and Window (width).
 
-**Radio name:** in Settings, enter the radio you're using (KX2, KX3, IC-705…). It's
-used in the title bar, the power line and the log. The program works with any
-radio Flrig supports, but check that the power the window shows matches the
-radio's own display before relying on the power limit.
+## No SWR interlock
 
-**What it shows:** the KX2's frequency and the amp's band; whether Flrig and the
-HR-50 are connected (green dots); TX/RX; the KX2's power setting and limit; the
-amp's keying mode, ATU state, temperature and supply voltage (read every 5 seconds
-while you're receiving); the last tune result with power and SWR; the power and SWR
-of your last transmission; and a log of everything it does, newest line at the top.
+An automatic "shut off transmitting if the SWR stays high" would need the antenna
+SWR while the amp is transmitting. The HR-50 gives that only through its automatic
+transmit reports (which arrive at the end of each transmission, and made the amp
+miss the start of transmissions) or by being asked while transmitting (it doesn't
+answer, and frequent questions locked it up). The radio's own SWR reading measures
+the connection to the amp's input, not the antenna. So the program doesn't try;
+rely on the HR-50's own protection, and watch "Last Tune" (orange above 2.0:1, red
+above 3:1).
 
-**Buttons:** the amp's current keying mode and ATU setting are shown in green.
-Buttons that can't be used right now are grayed out: everything but Start and
-⚙ (Settings) while stopped, and Tune now, Mode and ATU while the radio is
-transmitting or tuning (the current mode and ATU then show in pale green).
+## The command line
 
-**Layout:** 425 pixels wide, to match Flrig (change it under "Window width" in
-Settings). The top row has one
-Start/Stop button, ⚙ (Settings), the Log checkbox, the Flrig/rigctld and HR-50
-connection dots, and TX/RX. The amp's temperature and supply voltage are at the
-right of the Mode and ATU rows; the radio's power and limit are at the right of the
-Tuning row. "Tune:" is the last tune (result, SWR, peak power, band, time) and
-"TX:" is your last transmission. The frequency and band are in Arial 24 bold.
+```bash
+~/hr50/venv/bin/python ~/hr50/hr50_follow.py --port /dev/cu.usbserial-XXXX
+```
 
-**Log:** the checkbox in the top row hides or shows the log; the window
-shrinks when it's hidden, and it remembers your choice.
+does the same as the window, without it. Press Ctrl+C to stop. A shortcut with your
+settings, in `~/.zshrc`:
 
-**Controls:** Start / Stop; **Tune now** (tunes at the current frequency; this
-works on 30m too because you asked for it, but the 60m-segment rule still
-applies); **Auto-tune** on or off; the amp's keying mode (OFF, PTT, COR, QRP) and
-ATU (Bypass, Active); and "Show every command and reply" for the detailed log.
-Mode and ATU changes are refused while you're transmitting.
+```bash
+alias hr50='~/hr50/venv/bin/python ~/hr50/hr50_follow.py --port /dev/cu.usbserial-XXXX --baud 19200 --settle 0.5 --poll 0.2 --flrig-button-start 4 --flrig-button-stop 8'
+```
 
-Use either the window or the `hr50` command, not both at once: only one program
-can use the amp's port. Closing the window stops it properly (unkeys and restores
-the amp's report setting).
+Use the window or the command line, not both at once: only one program can use the
+amp's port.
 
-## Using Hamlib's rigctld instead of Flrig (not yet tested on a real radio)
+## Flrig buttons at Start and Stop
 
-The program can reach the radio through Hamlib's `rigctld` instead of Flrig. In the
-window, choose **rigctld** as "Radio control program" in Settings; on the command
-line, add `--rig-control rigctld` (and `--rigctld-host` / `--rigctld-port` if it
-isn't on this computer at port 4532).
+The program can run one of Flrig's own command buttons when it starts (before the
+power check) and another when it stops (after making sure the radio is unkeyed),
+exactly as if you clicked them. Buttons are numbered 1–24 as they appear in Flrig,
+and 25–48 for the shifted ones. For example, with an "HR-50 on" button (KX2:
+`MN023;MP001;MN255;PC001;`: internal ATU off, 1 W) as button 4 and a "barefoot"
+button (`MN023;MP002;MN255;PC005;`) as button 8, set "Flrig button at Start" to 4
+and "Flrig button at Stop" to 8 (command line:
+`--flrig-button-start 4 --flrig-button-stop 8`). Both are 0 (none) by default.
+Flrig only.
 
-Start `rigctld` for your radio first, for example
-`rigctld -m <model number> -r /dev/cu.usbserial-XXXX -s 38400`
-(`rigctl -l` lists model numbers; use the radio's port and speed, not the amp's).
-Only one program can use the radio's port, so your other software (logger,
-WSJT-X, fldigi) should then connect through `rigctld` too, not Flrig.
+## The amp at Start and Stop
 
-**Check the power reading before relying on the 1 W limit.** Hamlib reports power
-as a fraction of the radio's maximum, and the program converts it to watts with
-Hamlib's own conversion, which depends on the radio's Hamlib driver. Make sure the
-watts the program shows match the radio's display. Start with `--tune never`.
+Your Stop button puts the radio back to 5 W, too much for the HR-50 if it's still
+amplifying. So the amp's mode and ATU are set in this order:
 
-This has only been tested against a simulated `rigctld`.
+- **Start:** the Start button (radio to 1 W), then the power check, then the amp
+  (default in the window: COR, ATU active). The amp is set to COR or PTT only if
+  the radio is at or below the power limit; otherwise you get a warning instead.
+- **Stop:** the amp first (default in the window: OFF, ATU bypassed), then the
+  Stop button. The program reads the mode back; if the amp didn't confirm OFF, it
+  does NOT run the Stop button, and the radio stays at low power.
 
-## Setting the amp's keying mode and ATU
+Each can be set to "leave alone" (Settings → Amplifier). On the command line:
+`--amp-mode cor --atu active --stop-amp-mode off --stop-atu bypass` (none by
+default). If the program crashes or the computer sleeps, nothing is set at Stop:
+the amp stays as it was.
+
+## Setting and reading the amp
 
 ```bash
 hr50 --amp-mode cor --atu active --set-only
 ```
 
-sets them, reads them back to confirm, and exits. Without `--set-only`, the
-program sets them at startup and then runs normally. Keying modes: `off` (bypass),
-`ptt`, `cor`, `qrp`. ATU: `bypass`, `active`. If the amp doesn't take a change,
-the program says so.
-
-## Reading the amp's settings
+sets the keying mode (`off`, `ptt`, `cor`, `qrp`) and/or ATU (`bypass`, `active`),
+reads them back to confirm, and exits. Without `--set-only`, they're set at Start
+(after the Start button and power check) and the program runs normally.
 
 ```bash
 hr50 --ask HRMD,HRAT,HRRX
 ```
 
-prints the amp's replies and exits without changing anything. Stop any other
-`hr50` that's running first, since only one program should use the port at a time.
-Only read-only commands are allowed: HRAT, HRBN, HRBR, HRKX, HRMD, HRRP, HRRX,
-HRTP, HRTS, HRVT, and the Hardrock-500 commands HRST, HRAP, HRTT
-(which may get no reply on an HR-50). Anything else is refused before it's sent.
+prints the amp's replies and exits without changing anything. Only read-only
+commands are allowed (HRAP, HRAT, HRBN, HRBR, HRKX, HRMD, HRRP, HRRX, HRST, HRTP,
+HRTS, HRTT, HRVT; HRAP, HRST and HRTT are Hardrock-500 commands that an HR-50
+doesn't answer). Stop any running `hr50` first.
+
+## Using rigctld instead of Flrig
+
+Tested with a KX2 (Hamlib model 2044) and Hamlib 4.7.2 on macOS.
+
+1. `brew install hamlib`
+2. Close Flrig and anything else using the radio's port.
+3. `rigctl -l | grep -i kx2` gives the model number.
+4. In its own Terminal window: `rigctld -m MODEL -r /dev/cu.usbserial-XXXX -s 38400 -t 4532`
+   (the radio's port and speed, not the amp's). Add `-vvvv` to see what it does.
+5. Check: `rigctl -m 2 -r localhost:4532 f` should print the frequency.
+6. In Settings, set "Radio control program" to **rigctld** (command line:
+   `--rig-control rigctld`).
+
+Use `localhost`, not `127.0.0.1`: on macOS, rigctld may listen only on the IPv6
+address, and then `127.0.0.1` gets no answer. The program's default is `localhost`.
+
+Check that the power the program shows matches the radio before relying on the 1 W
+limit: Hamlib reports power as a fraction of the radio's maximum, and the conversion
+to watts depends on the radio's Hamlib driver. Flrig buttons don't work with
+`rigctld`; set the radio's ATU and power yourself. Other programs (Winlink, a
+logger) then need to connect through `rigctld` too.
+
+## Things learned along the way
+
+- **The amp's automatic transmit reports stay off.** With them on (`HRRP1`), the
+  HR-50 missed the start of transmissions in COR mode (VARA transmitted into
+  nothing, and the first dit of a CW ID was lost). The program sends "reports off"
+  at Start without asking first (so it works even if the amp doesn't answer),
+  switches them on only while a tune runs (for its SWR and power), turns them off
+  after every tune, even one that failed, and turns them off at once if a report
+  ever arrives outside a tune.
+- **The program doesn't question the amp during operation.** In a test that asked
+  the amp something three times a second, the HR-50 locked up in transmit until it
+  was power-cycled.
+- **The program asks Flrig about PTT only right before switching bands or tuning.**
+  Frequency and power are answered by Flrig from memory, but PTT questions make it
+  talk to the radio and can collide with its own polling. With the KX2, Flrig's
+  power poll has a race (`OM;` read outside its serial lock) that can stall Flrig
+  for 5 seconds and delay another program's unkey.
+- **Keyed in DATA, the radio puts out no RF,** so the amp never tunes and stays
+  armed; an armed HR-50 then tunes on the next transmission, whatever sends it
+  (e.g. VARA on the antenna). So a tune waits 1.5 s after the mode change before
+  keying; if the amp still sees no RF, the program unkeys, sets the mode again and
+  retries once. After every tune, even one that failed because Flrig timed out,
+  it asks the amp whether it's still armed and warns you if it is.
+- **If Flrig stalls,** the program waits up to 6 seconds, says once that Flrig isn't
+  answering, never repeats an interrupted tune, and for 20 seconds after a tune
+  checks that the radio went back to its previous mode.
+- **The amp can say "Tuned OK" at 9.9:1, and repeats an old result if a tune
+  never happened,** which is why the program checks the SWR and whether the amp
+  actually transmitted.
 
 ## Options
 
 | Option | What it does |
 |---|---|
 | `--list-ports` | List serial ports and exit |
-| `--amp-mode cor` | Set the amp's keying mode at startup: `off`, `ptt`, `cor`, `qrp` |
-| `--atu active` | Set the ATU at startup: `bypass` or `active` |
+| `--port …` | The amp's serial port (required) |
+| `--baud 19200` | Amp's USB speed (default 9600) |
+| `--rig-control rigctld` | Use Hamlib's rigctld instead of Flrig (default `flrig`) |
+| `--flrig-host`, `--flrig-port` | Where Flrig is (default 127.0.0.1, port 12345) |
+| `--rigctld-host`, `--rigctld-port` | Where rigctld is (default localhost, port 4532) |
+| `--settle 0.5` | Seconds the frequency must be still before acting (default 1.5) |
+| `--poll 0.2` | Seconds between frequency checks (default 0.5) |
+| `--tune never` | No automatic tunes (default `band`: tune on a band change) |
+| `--tune-now` | Also tune once at startup |
+| `--no-tune 30m` | Never auto-tune on these bands (comma-separated; default `30m`; `none` for all bands) |
+| `--tune-in-data` | Allow automatic tunes in data modes (off by default) |
+| `--tune-mode CW` | Mode for the tuning carrier (default AM) |
+| `--tune-power 1` | Radio power while tuning (default 1 W, never above `--max-power`) |
+| `--tune-seconds 3` | How long to stay keyed while tuning (default 3) |
+| `--max-power 1` | Highest radio power allowed; turned down if higher (default 1 W) |
+| `--status-every 60` | Also read the amp's status this often, skipping reads while transmitting (default 0 = off) |
+| `--power-check 2` | Seconds between power checks (default 2) |
+| `--flrig-button-start 4` | Flrig button to run at startup (0 = none) |
+| `--flrig-button-stop 8` | Flrig button to run when stopping, after unkeying (0 = none) |
+| `--amp-mode cor` | Set the amp's keying mode at Start, after the Start button: `off`, `ptt`, `cor`, `qrp` |
+| `--atu active` | Set the ATU at Start: `bypass` or `active` |
+| `--stop-amp-mode off` | Set the amp's keying mode at Stop, before the Stop button |
+| `--stop-atu bypass` | Set the ATU at Stop |
 | `--set-only` | With `--amp-mode`/`--atu`: set them and exit |
 | `--ask HRMD,HRAT` | Read settings from the amp, print the replies and exit (read-only) |
-| `--port …` | The amp's serial port (required) |
-| `-v` | Show every command and reply |
-| `--tune never` | Switch bands only, never tune |
-| `--tune always` | Tune after every frequency change, not just band changes |
-| `--tune-method manual` | Arm the ATU and beep; you key the KX2 yourself |
-| `--max-power 1` | Highest KX2 power allowed; the program turns the KX2 down if it's higher (default 1 W) |
-| `--tune-power 0.5` | KX2 power while tuning (default 1 W, never more than `--max-power`) |
-| `--swr-retune 2.0` | Retune when SWR after a transmission is above this (default 2.0; `0` turns it off) |
-| `--swr-quiet 3` | Seconds off the air before an SWR retune (default 3) |
-| `--swr-min-power 5` | Ignore SWR from transmissions under this many watts peak (default 5) |
 | `--rig-name KX3` | Your radio's name, used in messages (default KX2) |
-| `--rig-control rigctld` | Reach the radio through Hamlib's rigctld instead of Flrig (default `flrig`) |
-| `--rigctld-host`, `--rigctld-port` | Where rigctld is (default 127.0.0.1, port 4532) |
-| `--status-every 5` | Read the amp's mode, ATU, temperature and voltage this often (default 0 = off on the command line; the window uses 5) |
-| `--power-check 2` | Seconds between power-limit checks (default 2) |
-| `--tune-mode CW` | Mode used for the tuning carrier (default AM) |
-| `--tune-seconds 3` | Time to stay keyed while tuning (default 3; the ATU typically tunes in under 1 s) |
-| `--retune-khz 50` | Also tune after moving this far within a band from anywhere tuned this session (default 50; `0` turns it off) |
-| `--no-tune 30m` | Never auto-tune on these bands (comma-separated, e.g. `30m,60m`; default `30m`; `none` tunes on every band); the amp still switches band |
-| `--tune-now` | Also tune once at startup |
-| `--baud 19200` | Amp's USB speed (default 9600) |
-| `--startup-wait 3` | Wait after opening the port, in case the amp resets (default 2 s) |
+| `--startup-wait 2` | Wait after opening the amp's port, in case it resets (default 2 s) |
+| `-v` | Show every command and reply |
 | `--help` | Show all options |
 
 ## Hardrock-50 commands used
 
 | Command | Meaning |
 |---|---|
-| `FA00007074000;` | The rig's frequency, in Hz |
-| `HRBN7;` / `HRBN;` | Set / read band (0 = 6m … 5 = 20m, 7 = 40m … 10 = 160m) |
+| `FA00007074000;` | The radio's frequency, in Hz |
+| `HRBN7;` / `HRBN;` | Set / read band (0 = 6m … 5 = 20m, 6 = 30m, 7 = 40m, 8 = 60m, 9 = 80m, 10 = 160m) |
 | `HRTU1;` | Arm the ATU to tune on the next transmission |
-| `HRTU;` | Ask whether the ATU is still armed or tuning |
-| `HRTS;` | Read the result of the last tune |
+| `HRTS;` | Result of the last tune |
+| `HRRP0;` / `HRRP1;` | Turn off / on automatic transmit reports (on only during tunes) |
+| `HRMX-P…-A…-S…-T…-K…-B…-V…-;` | Transmit report: peak power, average power, SWR×10, temperature, keying mode, band, voltage |
+| `HRRX;` | Status: keying mode, band, temperature, voltage (reply like `RX,COR,40M, 84F,13.7V`) |
 | `HRMD0;`–`HRMD3;` / `HRMD;` | Set / read keying mode: 0 = OFF, 1 = PTT, 2 = COR, 3 = QRP |
 | `HRAT1;` / `HRAT2;` / `HRAT;` | ATU bypass / active / read |
-| `HRRX;` | Read the amp's keying mode (reply like `RX,COR,40M,86F,13.7V`) |
-| `HRRP;` / `HRRP1;` / `HRRP0;` | Read / turn on / turn off automatic transmit reports |
-| `HRMX-P…-A…-S…-T…-K…-B…-V…-;` | Transmit report from the amp: peak power, average power, SWR×10, temperature, keying mode, band, supply voltage |
+| `;` | Clears half-received characters in the amp (sent after tunes) |
+
+## Uninstall
+
+Delete the `hr50` folder in your home folder, and remove the `hr50` and `hr50gui`
+alias lines from `~/.zshrc` (Mac) or `~/.bashrc` (Ubuntu).

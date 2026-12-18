@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -37,34 +38,58 @@ import hr50_follow as core  # noqa: E402  (needs HERE on sys.path)
 SETTINGS_FILE = os.path.join(HERE, "hr50_gui_settings.json")
 
 # (key, label, kind, extra) - kind: "port", "choice", "float", "int", "text"
-FIELDS = [
-    ("rig_name", "Radio name (e.g. KX2, KX3, IC-705)", "text", None),
-    ("port", "HR-50 serial port", "port", None),
-    ("baud", "HR-50 baud rate", "choice", ["9600", "19200", "38400", "57600"]),
-    ("rig_control", "Radio control program", "choice", ["flrig", "rigctld"]),
-    ("flrig_host", "Flrig address", "text", None),
-    ("flrig_port", "Flrig port", "int", None),
-    ("rigctld_host", "rigctld address", "text", None),
-    ("rigctld_port", "rigctld port", "int", None),
-    ("settle", "Settle time (s)", "float", None),
-    ("poll", "Radio poll interval (s)", "float", None),
-    ("max_power", "Radio power limit with amp (W)", "float", None),
-    ("tune_power", "Tune power (W)", "float", None),
-    ("tune_mode", "Tune mode", "choice", ["AM", "CW", "FM", "DATA"]),
-    ("tune_seconds", "Tune time (s)", "float", None),
-    ("tune", "Auto-tune", "choice", ["band", "always", "never"]),
-    ("tune_method", "Tune method", "choice", ["ptt", "manual"]),
-    ("retune_khz", "Retune after moving (kHz, 0 = off)", "float", None),
-    ("no_tune", "Never auto-tune on (e.g. 30m,60m)", "text", None),
-    ("swr_retune", "Retune when SWR above (0 = off)", "float", None),
-    ("swr_quiet", "Off the air before SWR retune (s)", "float", None),
-    ("status_every", "Read amp status every (s)", "float", None),
-    ("window_width", "Window width (pixels, e.g. Flrig's)", "int", None),
+# Settings, grouped as they appear in the Settings window.
+# (key, label, kind, extra) - kind: "port", "choice", "float", "int", "text"
+SECTIONS = [
+    ("Radio", [
+        ("rig_name", "Radio name (KX2, KX3, IC-705…)", "text", None),
+        ("rig_control", "Radio control program", "choice", ["flrig", "rigctld"]),
+        ("flrig_host", "Flrig address", "text", None),
+        ("flrig_port", "Flrig port", "int", None),
+        ("rigctld_host", "rigctld address", "text", None),
+        ("rigctld_port", "rigctld port", "int", None),
+        ("poll", "Poll interval (s)", "float", None),
+        ("settle", "Settle time (s)", "float", None),
+        ("flrig_button_start", "Flrig button at Start (0 = none)", "int", None),
+        ("flrig_button_stop", "Flrig button at Stop (0 = none)", "int", None),
+    ]),
+    ("Amplifier", [
+        ("port", "HR-50 serial port", "port", None),
+        ("baud", "HR-50 baud rate", "choice", ["9600", "19200", "38400", "57600"]),
+        ("status_every", "Read status every (s, 0 = off)", "float", None),
+        ("amp_mode", "Amp mode at Start (after start button)", "choice",
+         ["leave alone", "OFF", "PTT", "COR", "QRP"]),
+        ("atu", "Amp ATU at Start", "choice", ["leave alone", "Bypass", "Active"]),
+        ("stop_amp_mode", "Amp mode at Stop (before stop button)", "choice",
+         ["leave alone", "OFF", "PTT", "COR", "QRP"]),
+        ("stop_atu", "Amp ATU at Stop", "choice", ["leave alone", "Bypass", "Active"]),
+    ]),
+    ("Power", [
+        ("max_power", "Radio power limit with amp (W)", "float", None),
+        ("tune_power", "Tune power (W)", "float", None),
+    ]),
+    ("Tuning", [
+        ("tune", "Auto-tune on band change", "choice", ["band", "never"]),
+        ("tune_in_data", "Auto-tune in data modes", "choice", ["no", "yes"]),
+        ("no_tune", "Never auto-tune on (e.g. 30m,60m)", "text", None),
+        ("tune_mode", "Tune mode", "choice", ["AM", "CW", "FM", "DATA"]),
+        ("tune_seconds", "Tune time (s)", "float", None),
+    ]),
+    ("Window", [
+        ("window_width", "Window width (pixels)", "int", None),
+    ]),
 ]
+# Left and right columns of the Settings window.
+COLUMNS = [["Radio", "Power"], ["Amplifier", "Tuning", "Window"]]
+FIELDS = [f for _, fields in SECTIONS for f in fields]
+
 
 # Your known-good values; everything else comes from hr50_follow's defaults.
-GUI_DEFAULTS = {"baud": 19200, "settle": 0.5, "poll": 0.2, "status_every": 5.0,
-                "port": "", "show_log": True, "window_width": 425}
+GUI_DEFAULTS = {"baud": 19200, "settle": 0.5, "poll": 0.2,
+                "port": "", "show_log": True, "window_width": 425,
+                "window_pos": None, "tune_in_data": "no",
+                "amp_mode": "COR", "atu": "Active",
+                "stop_amp_mode": "OFF", "stop_atu": "Bypass"}
 
 
 def default_settings():
@@ -98,7 +123,13 @@ def settings_to_args(s):
     for k, v in s.items():
         setattr(args, k, v)
     args.baud = int(args.baud)
+    for k in ("amp_mode", "atu", "stop_amp_mode", "stop_atu"):
+        v = str(getattr(args, k) or "").strip().lower()
+        setattr(args, k, None if v in ("", "leave alone", "none") else v)
+    args.tune_in_data = str(args.tune_in_data).lower() in ("yes", "true", "1")
     args.flrig_port = int(args.flrig_port)
+    args.flrig_button_start = int(args.flrig_button_start or 0)
+    args.flrig_button_stop = int(args.flrig_button_stop or 0)
     args.rigctld_port = int(args.rigctld_port)
     if not args.port:
         return None, "Choose the HR-50's serial port in Settings."
@@ -125,6 +156,45 @@ def fmt_report(r, short=False):
         return "SWR %.1f:1, %s W pk, %s W avg" % (swr, r["P"], r["A"])
     except (KeyError, ValueError):
         return str(r)
+
+
+SWR_WARN, SWR_BAD = 2.0, 3.0
+COLOR_OK, COLOR_WARN, COLOR_BAD = "#000000", "#d97a00", "#d00000"
+
+
+def swr_color(r):
+    """Text color for a parsed HRMX report: orange above 2.0:1, red above 3:1."""
+    try:
+        swr = int(r["S"]) / 10.0
+    except (KeyError, ValueError, TypeError):
+        return COLOR_OK
+    if swr > SWR_BAD:
+        return COLOR_BAD
+    if swr > SWR_WARN:
+        return COLOR_WARN
+    return COLOR_OK
+
+
+def short_result(text):
+    """Keep the amp's tune result short so the line doesn't wrap."""
+    t = (text or "").strip()
+    low = t.lower()
+    codes = {"a": "Aborted", "e": "SWR >6:1", "f": "No match <2:1",
+             "h": "Power too high", "l": "Power too low", "t": "Tuned OK",
+             "s": "Tuned OK"}
+    if low in codes:  # single-letter result codes
+        return codes[low]
+    if "not matched" in low:
+        return "No match"
+    if "not tuned" in low:
+        return "NOT tuned"
+    for words, short in ((("abort",), "Aborted"), (("6:1",), "SWR >6:1"),
+                         (("2:1",), "No match <2:1"), (("too high", "high"), "Power too high"),
+                         (("too low", "low"), "Power too low"),
+                         (("no result",), "No result")):
+        if any(w in low for w in words):
+            return short
+    return t if len(t) <= 14 else t[:13] + "…"
 
 
 # --------------------------------------------------------------------------
@@ -264,6 +334,9 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.build()
         self.toggle_log(save=False)
+        self.restore_position()
+        self._move_job = None
+        self.root.bind("<Configure>", self._on_configure)
         self.set_running(False)
         self.root.after(100, self.pump)
         if not self.settings.get("port"):
@@ -286,8 +359,6 @@ class App:
         self.showlog_var = tk.BooleanVar(value=bool(self.settings.get("show_log", True)))
         ttk.Checkbutton(top, text="Log", variable=self.showlog_var,
                         command=self.toggle_log).pack(side="left", padx=6)
-        self.tx_lbl = tk.Label(top, text=" RX ", font=bold, width=5)
-        self.tx_lbl.pack(side="right")
         # connection indicators, just left of TX/RX
         ttk.Label(top, text="HR-50").pack(side="right", padx=(0, 12))
         self.amp_dot = tk.Label(top, text="●")
@@ -301,8 +372,6 @@ class App:
         freq.pack(fill="x", **pad)
         self.freq_lbl = ttk.Label(freq, text=fmt_freq(None), font=big)
         self.freq_lbl.pack(side="left")
-        self.band_lbl = ttk.Label(freq, text="", font=big)
-        self.band_lbl.pack(side="right")
 
         amp = ttk.LabelFrame(self.root, text="Amplifier")
         amp.pack(fill="x", **pad)
@@ -320,9 +389,9 @@ class App:
             b.grid(row=1, column=1 + i, padx=2, pady=3, sticky="ew")
             self.atu_btns[a.upper()] = b
         amp.columnconfigure(5, weight=1)
-        self.temp_lbl = ttk.Label(amp, text="–", anchor="e")
+        self.temp_lbl = ttk.Label(amp, text="Temp: –", anchor="e")
         self.temp_lbl.grid(row=0, column=5, sticky="e", padx=6, pady=4)
-        self.volt_lbl = ttk.Label(amp, text="–", anchor="e")
+        self.volt_lbl = ttk.Label(amp, text="Supply: –", anchor="e")
         self.volt_lbl.grid(row=1, column=5, sticky="e", padx=6, pady=4)
 
         tn = ttk.LabelFrame(self.root, text="Tuning")
@@ -338,14 +407,12 @@ class App:
         tn.columnconfigure(3, weight=1)
         self.power_lbl = ttk.Label(tn, text="", anchor="e")
         self.power_lbl.grid(row=0, column=4, padx=6, sticky="e")
-        ttk.Label(tn, text="Tune:").grid(row=1, column=0, sticky="nw", padx=6)
-        self.lasttune_lbl = ttk.Label(tn, text="–", wraplength=360, justify="left")
-        self.lasttune_lbl.grid(row=1, column=1, columnspan=4, sticky="w", padx=6)
-        ttk.Label(tn, text="TX:").grid(row=2, column=0, sticky="nw", padx=6,
-                                                  pady=(0, 6))
-        self.lasttx_lbl = ttk.Label(tn, text="–", wraplength=360, justify="left")
-        self.lasttx_lbl.grid(row=2, column=1, columnspan=4, sticky="w", padx=6,
-                             pady=(0, 6))
+        # Own grid so the label column is only as wide as its labels.
+        last = ttk.Frame(tn)
+        last.grid(row=1, column=0, columnspan=5, sticky="ew", pady=(0, 4))
+        ttk.Label(last, text="Last Tune:").grid(row=0, column=0, sticky="nw", padx=6)
+        self.lasttune_lbl = ttk.Label(last, text="–", wraplength=320, justify="left")
+        self.lasttune_lbl.grid(row=0, column=1, sticky="w")
 
         lf = ttk.LabelFrame(self.root, text="Log")
         self.log_frame, self.log_pad = lf, pad
@@ -387,7 +454,7 @@ class App:
     def update_controls(self):
         """Gray out whatever can't be used right now."""
         st, run = self.last_status, self.running
-        busy = bool(st.get("tx") or st.get("tuning"))
+        busy = bool(st.get("tuning"))
         self.start_btn.configure(text="Stop" if run else "Start")
         self.start_btn.set_enabled(not self.stopping)
         self.settings_btn.set_enabled(not run)
@@ -412,7 +479,6 @@ class App:
         if not running:
             self.set_dot(self.flrig_dot, None)
             self.set_dot(self.amp_dot, None)
-            self.tx_lbl.configure(text=" RX ", bg=self.root.cget("bg"), fg="black")
             self.tuning_lbl.configure(text="")
 
     def log_line(self, level, text):
@@ -489,10 +555,52 @@ class App:
         self.root.minsize(width, height if not self.showlog_var.get() else 0)
         self.root.geometry("%dx%d" % (width, height))
 
+    # ---- window position --------------------------------------------------
+    def _geometry_pos(self):
+        """(x, y) from the window's geometry string 'WxH+X+Y' (X/Y may be negative)."""
+        m = re.match(r"\d+x\d+([+-]-?\d+)([+-]-?\d+)$", self.root.geometry())
+        if not m:
+            return None
+        return int(m.group(1).replace("+-", "-").lstrip("+")), \
+            int(m.group(2).replace("+-", "-").lstrip("+"))
+
+    def restore_position(self):
+        pos = self.settings.get("window_pos")
+        if not (isinstance(pos, (list, tuple)) and len(pos) == 2):
+            return
+        x, y = int(pos[0]), int(pos[1])
+        # Don't put the window where it can't be seen (e.g. a monitor that has
+        # since been unplugged): it must start within the area Tk knows about.
+        self.root.update_idletasks()
+        vx, vy = self.root.winfo_vrootx(), self.root.winfo_vrooty()
+        vw = max(self.root.winfo_vrootwidth(), self.root.winfo_screenwidth())
+        vh = max(self.root.winfo_vrootheight(), self.root.winfo_screenheight())
+        if not (vx - 50 <= x <= vx + vw - 100 and vy <= y <= vy + vh - 60):
+            return
+        self.root.geometry("+%d+%d" % (x, y))
+
+    def _on_configure(self, event):
+        if event.widget is not self.root:
+            return
+        if self._move_job:
+            self.root.after_cancel(self._move_job)
+        self._move_job = self.root.after(800, self.save_position)
+
+    def save_position(self):
+        self._move_job = None
+        pos = self._geometry_pos()
+        if pos and list(pos) != self.settings.get("window_pos"):
+            self.settings["window_pos"] = list(pos)
+            try:
+                save_settings(self.settings)
+            except OSError:
+                pass
+
     def toggle_detail(self):
         core.log.setLevel(logging.DEBUG if self.detail_var.get() else logging.INFO)
 
     def on_close(self):
+        self.save_position()
         if self.worker and self.worker.is_alive():
             self.closing = True
             self.stop()
@@ -522,19 +630,14 @@ class App:
 
     def show_status(self, st):
         self.freq_lbl.configure(text=fmt_freq(st.get("freq")))
-        self.band_lbl.configure(text=st.get("band") or "")
         self.last_status = st
         self.set_dot(self.flrig_dot, st.get("rig_ok"))
         self.set_dot(self.amp_dot, st.get("amp_ok"))
-        if st.get("tx"):
-            self.tx_lbl.configure(text=" TX ", bg="#d00000", fg="white")
-        else:
-            self.tx_lbl.configure(text=" RX ", bg=self.root.cget("bg"), fg="black")
         self.update_controls()
         if st.get("temp"):
-            self.temp_lbl.configure(text="%s" % st["temp"])
+            self.temp_lbl.configure(text="Temp: %s" % st["temp"])
         if st.get("volts"):
-            self.volt_lbl.configure(text="%s V" % st["volts"])
+            self.volt_lbl.configure(text="Supply: %s V" % st["volts"])
         if st.get("rig_power") is not None:
             self.power_lbl.configure(text="%s %g W (max %g)"
                                      % (self.settings.get("rig_name") or "Radio",
@@ -545,15 +648,12 @@ class App:
         if lt:
             band = core.band_for(lt["freq"])[1] if lt.get("freq") else None
             text = "%s, %s  %s%s" % (
-                lt["result"], fmt_report(lt["report"], short=True),
+                short_result(lt["result"]), fmt_report(lt["report"], short=True),
                 band + " " if band else "",
                 time.strftime("%H:%M", time.localtime(lt["time"])))
-            self.lasttune_lbl.configure(text=text)
-        tx = st.get("last_tx")
-        if tx:
-            self.lasttx_lbl.configure(text="%s  %s" % (
-                fmt_report(tx["report"]),
-                time.strftime("%H:%M:%S", time.localtime(tx["time"]))))
+            color = (COLOR_BAD if lt["result"].upper().startswith("NOT")
+                     else swr_color(lt["report"]))
+            self.lasttune_lbl.configure(text=text, foreground=color)
 
     # ---- settings dialog ---------------------------------------------------
     def open_settings(self):
@@ -572,37 +672,54 @@ class SettingsDialog:
         s = app.settings
         frm = ttk.Frame(self.win, padding=10)
         frm.pack(fill="both", expand=True)
-        for r, (key, label, kind, extra) in enumerate(FIELDS):
-            ttk.Label(frm, text=label).grid(row=r, column=0, sticky="w", pady=2)
-            val = s.get(key, "")
-            if key == "no_tune" and not isinstance(val, str):
-                val = ",".join(sorted(val))
-            var = tk.StringVar(value=str(val))
-            self.vars[key] = var
-            if kind == "port":
-                box = ttk.Combobox(frm, textvariable=var, width=34,
-                                   values=self.ports())
-                box.grid(row=r, column=1, sticky="ew", pady=2)
-                ttk.Button(frm, text="Refresh",
-                           command=lambda b=box: b.configure(values=self.ports())
-                           ).grid(row=r, column=2, padx=4)
-            elif kind == "choice":
-                ttk.Combobox(frm, textvariable=var, width=34, values=extra
-                             ).grid(row=r, column=1, sticky="ew", pady=2)
-            else:
-                ttk.Entry(frm, textvariable=var, width=36
-                          ).grid(row=r, column=1, sticky="ew", pady=2)
+        head = tkfont.nametofont("TkDefaultFont").copy()
+        head.configure(weight="bold")
+        sections = dict(SECTIONS)
+        rows_used = 0
+        for col_no, names in enumerate(COLUMNS):
+            col = ttk.Frame(frm)
+            col.grid(row=0, column=col_no, sticky="nw", padx=(0, 18) if col_no == 0 else 0)
+            r = 0
+            for name in names:
+                ttk.Label(col, text=name, font=head).grid(
+                    row=r, column=0, columnspan=3, sticky="w", pady=(8 if r else 0, 2))
+                r += 1
+                for key, label, kind, extra in sections[name]:
+                    self._field(col, r, s, key, label, kind, extra)
+                    r += 1
+            rows_used = max(rows_used, r)
         note = ("The radio's cable is a serial port too - pick the HR-50's. Not sure "
                 "which it is? Unplug the amp's USB cable, press Refresh, and see "
                 "which port disappears.")
-        ttk.Label(frm, text=note, wraplength=420, foreground="#555"
-                  ).grid(row=len(FIELDS), column=0, columnspan=3, sticky="w", pady=(8, 4))
+        ttk.Label(frm, text=note, wraplength=620, foreground="#555"
+                  ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(10, 4))
         btns = ttk.Frame(frm)
-        btns.grid(row=len(FIELDS) + 1, column=0, columnspan=3, sticky="e", pady=(6, 0))
+        btns.grid(row=2, column=0, columnspan=2, sticky="e", pady=(6, 0))
         ttk.Button(btns, text="Defaults", command=self.defaults).pack(side="left", padx=4)
         ttk.Button(btns, text="Cancel", command=self.win.destroy).pack(side="left", padx=4)
         ttk.Button(btns, text="Save", command=self.save).pack(side="left", padx=4)
         self.win.grab_set()
+
+    def _field(self, parent, r, s, key, label, kind, extra):
+        ttk.Label(parent, text=label).grid(row=r, column=0, sticky="w", pady=2,
+                                           padx=(0, 10))
+        val = s.get(key, "")
+        if key == "no_tune" and not isinstance(val, str):
+            val = ",".join(sorted(val))
+        var = tk.StringVar(value=str(val))
+        self.vars[key] = var
+        if kind == "port":
+            box = ttk.Combobox(parent, textvariable=var, width=22, values=self.ports())
+            box.grid(row=r, column=1, sticky="ew", pady=2)
+            ttk.Button(parent, text="Refresh",
+                       command=lambda b=box: b.configure(values=self.ports())
+                       ).grid(row=r, column=2, padx=4)
+        elif kind == "choice":
+            ttk.Combobox(parent, textvariable=var, width=22, values=extra
+                         ).grid(row=r, column=1, sticky="ew", pady=2)
+        else:
+            ttk.Entry(parent, textvariable=var, width=24
+                      ).grid(row=r, column=1, sticky="ew", pady=2)
 
     @staticmethod
     def ports():

@@ -1,0 +1,10 @@
+# Python virtual environment and caches
+venv/
+__pycache__/
+*.pyc
+
+# The window's saved settings (your serial port, window position)
+hr50_gui_settings.json
+
+# macOS
+.DS_Store
