@@ -1,4 +1,4 @@
-# hr50_follow (version 0.2.5, beta)
+# hr50_follow (version 0.2.7, beta)
 
 The version number is printed when the program starts.
 
@@ -164,7 +164,7 @@ For a shortcut, add this line to `~/.zshrc`:
 alias hr50gui='~/hr50/venv/bin/python ~/hr50/hr50_gui.py'
 ```
 
-The first time, the Settings window opens. Pick the HR-50's port and check the
+The first time, the Settings window (⚙) opens. Pick the HR-50's port and check the
 other values, then press **Save**. Settings are kept in `hr50_gui_settings.json`
 next to the program, separate from your `hr50` alias. Then press **Start**.
 
@@ -181,15 +181,18 @@ of your last transmission; and a log of everything it does, newest line at the t
 
 **Buttons:** the amp's current keying mode and ATU setting are shown in green.
 Buttons that can't be used right now are grayed out: everything but Start and
-Settings while stopped, and Tune now, Mode and ATU while the radio is
+⚙ (Settings) while stopped, and Tune now, Mode and ATU while the radio is
 transmitting or tuning (the current mode and ATU then show in pale green).
 
-**Layout:** the top row has Start, Stop, Settings, Show log, the Flrig/rigctld and
-HR-50 connection dots and TX/RX. Temperature and supply voltage are at the right
-of the Mode and ATU rows; the radio's power and limit are at the right of the
-Tuning row. The frequency and band are in Arial 26 bold.
+**Layout:** 425 pixels wide, to match Flrig (change it under "Window width" in
+Settings). The top row has one
+Start/Stop button, ⚙ (Settings), the Log checkbox, the Flrig/rigctld and HR-50
+connection dots, and TX/RX. The amp's temperature and supply voltage are at the
+right of the Mode and ATU rows; the radio's power and limit are at the right of the
+Tuning row. "Tune:" is the last tune (result, SWR, peak power, band, time) and
+"TX:" is your last transmission. The frequency and band are in Arial 24 bold.
 
-**Show log:** the checkbox in the top row hides or shows the log; the window
+**Log:** the checkbox in the top row hides or shows the log; the window
 shrinks when it's hidden, and it remembers your choice.
 
 **Controls:** Start / Stop; **Tune now** (tunes at the current frequency; this

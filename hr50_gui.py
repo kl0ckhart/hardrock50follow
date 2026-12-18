@@ -59,11 +59,12 @@ FIELDS = [
     ("swr_retune", "Retune when SWR above (0 = off)", "float", None),
     ("swr_quiet", "Off the air before SWR retune (s)", "float", None),
     ("status_every", "Read amp status every (s)", "float", None),
+    ("window_width", "Window width (pixels, e.g. Flrig's)", "int", None),
 ]
 
 # Your known-good values; everything else comes from hr50_follow's defaults.
 GUI_DEFAULTS = {"baud": 19200, "settle": 0.5, "poll": 0.2, "status_every": 5.0,
-                "port": "", "show_log": True}
+                "port": "", "show_log": True, "window_width": 425}
 
 
 def default_settings():
@@ -113,13 +114,15 @@ def fmt_freq(hz):
     return "%d.%03d.%03d" % (mhz, khz, h)
 
 
-def fmt_report(r):
-    """'29 W peak, 29 W avg, SWR 1.0:1' from a parsed HRMX dict."""
+def fmt_report(r, short=False):
+    """'SWR 1.0:1, 29 W pk, 29 W avg' (or 'SWR 1.0:1, 29 W') from a parsed HRMX dict."""
     if not r:
         return "no power/SWR report"
     try:
         swr = int(r["S"]) / 10.0
-        return "SWR %.1f:1, %s W peak, %s W avg" % (swr, r["P"], r["A"])
+        if short:
+            return "SWR %.1f:1, %s W" % (swr, r["P"])
+        return "SWR %.1f:1, %s W pk, %s W avg" % (swr, r["P"], r["A"])
     except (KeyError, ValueError):
         return str(r)
 
@@ -196,7 +199,7 @@ class FlatButton(tk.Label):
     BG, BG_HOVER, FG, FG_OFF = "#e6e6e6", "#d4d4d4", "#000000", "#a8a8a8"
 
     def __init__(self, master, text, command=None, width=None):
-        super().__init__(master, text=text, relief="raised", bd=1, padx=10, pady=3,
+        super().__init__(master, text=text, relief="raised", bd=1, padx=7, pady=3,
                          width=width or 0, cursor="hand2")
         self.command = command
         self.enabled = True
@@ -248,6 +251,7 @@ class App:
         self.worker = None
         self.closing = False
         self.running = False
+        self.stopping = False
         self.last_status = {}
 
         handler = QueueLogHandler(self.events)
@@ -268,22 +272,19 @@ class App:
     # ---- layout ------------------------------------------------------------
     def build(self):
         pad = {"padx": 8, "pady": 3}
-        big = tkfont.Font(family="Arial", size=26, weight="bold")  # frequency and band
+        big = tkfont.Font(family="Arial", size=24, weight="bold")  # frequency and band
         bold = tkfont.nametofont("TkDefaultFont").copy()
         bold.configure(weight="bold")
 
         top = ttk.Frame(self.root)
         top.pack(fill="x", **pad)
-        self.start_btn = FlatButton(top, "Start", self.start)
+        # One button that starts and stops.
+        self.start_btn = FlatButton(top, "Start", self.start_stop, width=7)
         self.start_btn.pack(side="left")
-        self.stop_btn = FlatButton(top, "Stop", self.stop)
-        self.stop_btn.pack(side="left", padx=4)
-        self.settings_btn = FlatButton(top, "Settings…", self.open_settings)
+        self.settings_btn = FlatButton(top, "⚙", self.open_settings)
         self.settings_btn.pack(side="left", padx=4)
-        self.run_lbl = ttk.Label(top, text="Stopped")
-        self.run_lbl.pack(side="left", padx=10)
         self.showlog_var = tk.BooleanVar(value=bool(self.settings.get("show_log", True)))
-        ttk.Checkbutton(top, text="Show log", variable=self.showlog_var,
+        ttk.Checkbutton(top, text="Log", variable=self.showlog_var,
                         command=self.toggle_log).pack(side="left", padx=6)
         self.tx_lbl = tk.Label(top, text=" RX ", font=bold, width=5)
         self.tx_lbl.pack(side="right")
@@ -307,7 +308,7 @@ class App:
         amp.pack(fill="x", **pad)
         ttk.Label(amp, text="Mode").grid(row=0, column=0, sticky="w", padx=6, pady=4)
         self.mode_btns = {}
-        for i, (m, label) in enumerate([("off", "OFF (bypass)"), ("ptt", "PTT"),
+        for i, (m, label) in enumerate([("off", "OFF"), ("ptt", "PTT"),
                                         ("cor", "COR"), ("qrp", "QRP")]):
             b = FlatButton(amp, label, lambda m=m: self.send("mode", m))
             b.grid(row=0, column=1 + i, padx=2, pady=3, sticky="ew")
@@ -319,9 +320,9 @@ class App:
             b.grid(row=1, column=1 + i, padx=2, pady=3, sticky="ew")
             self.atu_btns[a.upper()] = b
         amp.columnconfigure(5, weight=1)
-        self.temp_lbl = ttk.Label(amp, text="Temp: –", anchor="e")
+        self.temp_lbl = ttk.Label(amp, text="–", anchor="e")
         self.temp_lbl.grid(row=0, column=5, sticky="e", padx=6, pady=4)
-        self.volt_lbl = ttk.Label(amp, text="Supply: –", anchor="e")
+        self.volt_lbl = ttk.Label(amp, text="–", anchor="e")
         self.volt_lbl.grid(row=1, column=5, sticky="e", padx=6, pady=4)
 
         tn = ttk.LabelFrame(self.root, text="Tuning")
@@ -337,12 +338,12 @@ class App:
         tn.columnconfigure(3, weight=1)
         self.power_lbl = ttk.Label(tn, text="", anchor="e")
         self.power_lbl.grid(row=0, column=4, padx=6, sticky="e")
-        ttk.Label(tn, text="Last tune:").grid(row=1, column=0, sticky="nw", padx=6)
-        self.lasttune_lbl = ttk.Label(tn, text="–", wraplength=640, justify="left")
+        ttk.Label(tn, text="Tune:").grid(row=1, column=0, sticky="nw", padx=6)
+        self.lasttune_lbl = ttk.Label(tn, text="–", wraplength=360, justify="left")
         self.lasttune_lbl.grid(row=1, column=1, columnspan=4, sticky="w", padx=6)
-        ttk.Label(tn, text="Last transmit:").grid(row=2, column=0, sticky="nw", padx=6,
+        ttk.Label(tn, text="TX:").grid(row=2, column=0, sticky="nw", padx=6,
                                                   pady=(0, 6))
-        self.lasttx_lbl = ttk.Label(tn, text="–", wraplength=640, justify="left")
+        self.lasttx_lbl = ttk.Label(tn, text="–", wraplength=360, justify="left")
         self.lasttx_lbl.grid(row=2, column=1, columnspan=4, sticky="w", padx=6,
                              pady=(0, 6))
 
@@ -387,9 +388,9 @@ class App:
         """Gray out whatever can't be used right now."""
         st, run = self.last_status, self.running
         busy = bool(st.get("tx") or st.get("tuning"))
-        self.start_btn.set_enabled(not run)
+        self.start_btn.configure(text="Stop" if run else "Start")
+        self.start_btn.set_enabled(not self.stopping)
         self.settings_btn.set_enabled(not run)
-        self.stop_btn.set_enabled(run)
         self.tune_btn.set_enabled(run and not busy and bool(st.get("rig_ok"))
                                   and bool(st.get("amp_ok")))
         amp_ok = run and not busy and bool(st.get("amp_ok"))
@@ -405,7 +406,9 @@ class App:
         if running:
             self.last_status = {}
         self.update_controls()
-        self.run_lbl.configure(text="Running" if running else "Stopped")
+        if not running:
+            self.stopping = False
+            self.update_controls()
         if not running:
             self.set_dot(self.flrig_dot, None)
             self.set_dot(self.amp_dot, None)
@@ -439,9 +442,17 @@ class App:
         self.worker.start()
         self.set_running(True)
 
+    def start_stop(self):
+        if self.running:
+            self.stop()
+        else:
+            self.start()
+
     def stop(self):
         if self.worker and self.worker.is_alive():
-            self.run_lbl.configure(text="Stopping…")
+            self.stopping = True
+            self.update_controls()
+            self.start_btn.configure(text="Stopping…")
             self.worker.send("stop")
 
     def toggle_auto(self):
@@ -457,17 +468,26 @@ class App:
         show = self.showlog_var.get()
         if show:
             self.log_frame.pack(fill="both", expand=True, **self.log_pad)
-            self.root.minsize(560, 600)
         else:
             self.log_frame.pack_forget()
-            self.root.minsize(560, 0)
-        self.root.geometry("")  # let the window take its natural size
+        self.apply_size()
         if save:
             self.settings["show_log"] = show
             try:
                 save_settings(self.settings)
             except OSError:
                 pass
+
+    def apply_size(self):
+        """Fixed width (Settings: window width); height fits the contents."""
+        try:
+            width = max(380, int(self.settings.get("window_width") or 425))
+        except (TypeError, ValueError):
+            width = 425
+        self.root.update_idletasks()
+        height = self.root.winfo_reqheight()
+        self.root.minsize(width, height if not self.showlog_var.get() else 0)
+        self.root.geometry("%dx%d" % (width, height))
 
     def toggle_detail(self):
         core.log.setLevel(logging.DEBUG if self.detail_var.get() else logging.INFO)
@@ -512,11 +532,11 @@ class App:
             self.tx_lbl.configure(text=" RX ", bg=self.root.cget("bg"), fg="black")
         self.update_controls()
         if st.get("temp"):
-            self.temp_lbl.configure(text="Temp: %s" % st["temp"])
+            self.temp_lbl.configure(text="%s" % st["temp"])
         if st.get("volts"):
-            self.volt_lbl.configure(text="Supply: %s V" % st["volts"])
+            self.volt_lbl.configure(text="%s V" % st["volts"])
         if st.get("rig_power") is not None:
-            self.power_lbl.configure(text="%s %g W (limit %g W)"
+            self.power_lbl.configure(text="%s %g W (max %g)"
                                      % (self.settings.get("rig_name") or "Radio",
                                         st["rig_power"], self.settings["max_power"]))
         self.tuning_lbl.configure(text="TUNING…" if st.get("tuning") else "",
@@ -524,14 +544,14 @@ class App:
         lt = st.get("last_tune")
         if lt:
             band = core.band_for(lt["freq"])[1] if lt.get("freq") else None
-            text = "%s — %s  (%s%s)" % (
-                lt["result"], fmt_report(lt["report"]),
-                band + ", " if band else "",
+            text = "%s, %s  %s%s" % (
+                lt["result"], fmt_report(lt["report"], short=True),
+                band + " " if band else "",
                 time.strftime("%H:%M", time.localtime(lt["time"])))
             self.lasttune_lbl.configure(text=text)
         tx = st.get("last_tx")
         if tx:
-            self.lasttx_lbl.configure(text="%s  (%s)" % (
+            self.lasttx_lbl.configure(text="%s  %s" % (
                 fmt_report(tx["report"]),
                 time.strftime("%H:%M:%S", time.localtime(tx["time"]))))
 
@@ -623,6 +643,7 @@ class SettingsDialog:
         self.app.settings.update(new)
         self.app.auto_var.set(new["tune"] != "never")
         self.app.update_title()
+        self.app.apply_size()
         self.app.rigctl_lbl.configure(text=self.app.control_name())
         try:
             save_settings(self.app.settings)
