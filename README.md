@@ -17,6 +17,10 @@ men: the radio's voice, made louder by the Hardrock-50.*
 > or anything else that happens when using this software. It is provided as is,
 > without any warranty; see the GNU General Public License, version 3
 > (`LICENSE`), sections 15 and 16.
+>
+> **A personal tool, shared as is.** Stentor was written for the author's own
+> station. Feature requests will be considered, but don't assume any feature
+> will be added.
 
 Makes a HobbyPCB Hardrock-50 follow an Elecraft KX2 (or another radio Hamlib
 supports) through Hamlib's `rigctld`; no Flrig is needed. The program starts
